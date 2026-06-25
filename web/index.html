@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RunningHub ComfyUI 工作流</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="layout">
+      <section class="toolbar">
+        <div class="field">
+          <label for="apiKey">API Key</label>
+          <input id="apiKey" type="password" autocomplete="off" placeholder="不保存；留空则使用 RUNNINGHUB_API_KEY" />
+        </div>
+        <div class="field">
+          <label for="workflowId">Workflow ID</label>
+          <input id="workflowId" placeholder="例如 2068201300143206401" />
+        </div>
+        <button id="loadWorkflow">获取工作流参数</button>
+      </section>
+
+      <section class="toolbar">
+        <div class="field">
+          <label for="presetName">保存名称</label>
+          <input id="presetName" placeholder="例如 prompt-v1" />
+        </div>
+        <button id="savePreset">保存当前参数</button>
+        <div class="field">
+          <label for="presetSelect">已保存参数</label>
+          <select id="presetSelect"></select>
+        </div>
+        <button id="deletePreset">删除选中</button>
+        <button id="submitTask" class="primary">提交当前参数</button>
+      </section>
+
+      <section class="status-line" id="message">等待加载工作流参数。</section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h2>配置</h2>
+          <span id="configUpdatedAt"></span>
+        </div>
+        <div class="config-grid">
+          <div class="field">
+            <label for="configDownloadsDir">下载目录</label>
+            <input id="configDownloadsDir" />
+          </div>
+          <div class="field">
+            <label for="configUploadsDir">上传缓存目录</label>
+            <input id="configUploadsDir" />
+          </div>
+          <div class="field">
+            <label for="configPollInterval">轮询间隔秒数</label>
+            <input id="configPollInterval" type="number" min="1" step="1" />
+          </div>
+          <div class="field">
+            <label for="configMaxConcurrent">最大并发任务</label>
+            <input id="configMaxConcurrent" type="number" min="1" max="3" step="1" />
+          </div>
+          <div class="field">
+            <label for="configDataDir">数据目录</label>
+            <input id="configDataDir" readonly />
+          </div>
+          <div class="field">
+            <label for="configDbPath">TinyDB 文件</label>
+            <input id="configDbPath" readonly />
+          </div>
+          <div class="config-actions">
+            <button id="reloadSettings">刷新配置</button>
+            <button id="saveSettings" class="primary">保存配置</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h1>节点可填写参数</h1>
+          <span id="paramCount">0 项</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Node ID</th>
+                <th>Class</th>
+                <th>Field Name</th>
+                <th>Field Value</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="paramsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h2>任务队列</h2>
+          <span>本地并发上限 3</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Local Job</th>
+                <th>Workflow ID</th>
+                <th>Task ID</th>
+                <th>Status</th>
+                <th>Remote</th>
+                <th>Downloads</th>
+                <th>Updated</th>
+              </tr>
+            </thead>
+            <tbody id="jobsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>

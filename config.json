@@ -1,0 +1,10 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "dataDir": "data",
+  "downloadsDir": "downloads",
+  "uploadsDir": "data/uploads",
+  "dbPath": "data/runninghub_db.json",
+  "pollIntervalSeconds": 5,
+  "maxConcurrentTasks": 3
+}
