@@ -4,21 +4,120 @@ import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from tinydb import Query, TinyDB
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb
+except ImportError:  # pragma: no cover - exercised only when dependencies are missing.
+    psycopg = None
+    dict_row = None
+    Jsonb = None
 
 from .workflow import clone_json, normalize_node_info_list, normalize_saved_params, safe_name, utc_now
 
 
-class TinyDBStore:
+COLLECTIONS = ("workflows", "presets", "jobs", "media_assets", "outputs", "events", "settings")
+
+
+class MemoryCollection:
+    def __init__(self) -> None:
+        self.docs: dict[str, dict[str, Any]] = {}
+
+    def get(self, doc_id: str) -> dict[str, Any] | None:
+        doc = self.docs.get(str(doc_id))
+        return clone_json(doc) if doc else None
+
+    def insert(self, doc: dict[str, Any]) -> None:
+        self.docs[str(doc["_id"])] = clone_json(doc)
+
+    def upsert(self, doc: dict[str, Any]) -> None:
+        self.docs[str(doc["_id"])] = clone_json(doc)
+
+    def remove(self, doc_id: str) -> bool:
+        return self.docs.pop(str(doc_id), None) is not None
+
+    def all(self) -> list[dict[str, Any]]:
+        return [clone_json(item) for item in self.docs.values()]
+
+    def first(self, predicate: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+        for doc in self.all():
+            if predicate(doc):
+                return doc
+        return None
+
+    def filter(self, predicate: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        return [doc for doc in self.all() if predicate(doc)]
+
+
+class PostgresCollection:
+    def __init__(self, database_url: str, table_name: str) -> None:
+        if psycopg is None or Jsonb is None or dict_row is None:
+            raise RuntimeError("psycopg is required for PostgreSQL storage. Install requirements.txt first.")
+        self.database_url = database_url
+        self.table_name = table_name
+
+    def _connect(self):
+        return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    def get(self, doc_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(f"SELECT doc FROM {self.table_name} WHERE _id = %s", (str(doc_id),))
+                row = cursor.fetchone()
+        return clone_json(row["doc"]) if row else None
+
+    def insert(self, doc: dict[str, Any]) -> None:
+        self.upsert(doc)
+
+    def upsert(self, doc: dict[str, Any]) -> None:
+        payload = clone_json(doc)
+        created_at = str(payload.get("createdAt") or "")
+        updated_at = str(payload.get("updatedAt") or created_at)
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    INSERT INTO {self.table_name} (_id, doc, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (_id) DO UPDATE
+                    SET doc = EXCLUDED.doc,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (str(payload["_id"]), Jsonb(payload), created_at, updated_at),
+                )
+
+    def remove(self, doc_id: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(f"DELETE FROM {self.table_name} WHERE _id = %s", (str(doc_id),))
+                return bool(cursor.rowcount)
+
+    def all(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(f"SELECT doc FROM {self.table_name}")
+                rows = cursor.fetchall()
+        return [clone_json(row["doc"]) for row in rows]
+
+    def first(self, predicate: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+        for doc in self.all():
+            if predicate(doc):
+                return doc
+        return None
+
+    def filter(self, predicate: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        return [doc for doc in self.all() if predicate(doc)]
+
+
+class StoreBase:
     def __init__(
         self,
         root_dir: Path,
         data_dir: Path | None = None,
         downloads_dir: Path | None = None,
         uploads_dir: Path | None = None,
-        db_path: Path | None = None,
         max_concurrent_tasks: int = 3,
         poll_interval_seconds: int = 5,
     ) -> None:
@@ -26,7 +125,6 @@ class TinyDBStore:
         self.data_dir = data_dir or self.root_dir / "data"
         self.downloads_dir = downloads_dir or self.root_dir / "downloads"
         self.uploads_dir = uploads_dir or self.data_dir / "uploads"
-        self.db_path = db_path or self.data_dir / "runninghub_db.json"
         self.max_concurrent_tasks = max_concurrent_tasks
         self.poll_interval_seconds = poll_interval_seconds
         self.lock = threading.RLock()
@@ -34,22 +132,24 @@ class TinyDBStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.downloads_dir.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
-        self.db = TinyDB(self.db_path, ensure_ascii=False, indent=2)
-        self.workflows = self.db.table("workflows")
-        self.presets = self.db.table("presets")
-        self.jobs = self.db.table("jobs")
-        self.media_assets = self.db.table("media_assets")
-        self.outputs = self.db.table("outputs")
-        self.events = self.db.table("events")
-        self.settings = self.db.table("settings")
+
+        for name in COLLECTIONS:
+            setattr(self, name, self._collection(name))
         self._ensure_settings()
 
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "postgresql"
+
+    def _collection(self, name: str):
+        raise NotImplementedError
+
     def close(self) -> None:
-        self.db.close()
+        return None
 
     def _ensure_settings(self) -> None:
         now = utc_now()
-        existing = self.settings.get(Query()._id == "app")
+        existing = self.settings.get("app")
         if existing:
             self.downloads_dir = self._resolve_runtime_path(existing.get("downloadsDir"), self.downloads_dir)
             self.uploads_dir = self._resolve_runtime_path(existing.get("uploadsDir"), self.uploads_dir)
@@ -66,14 +166,19 @@ class TinyDBStore:
             "uploadsDir": str(self.uploads_dir),
             "dataDir": str(self.data_dir),
             "dbPath": str(self.db_path),
+            "database": self.database_label,
             "createdAt": existing.get("createdAt", now) if existing else now,
             "updatedAt": now,
         }
-        self.settings.upsert(doc, Query()._id == "app")
+        self.settings.upsert(doc)
+
+    @property
+    def database_label(self) -> str:
+        return "memory"
 
     def get_settings(self) -> dict[str, Any]:
         with self.lock:
-            return clone_json(self.settings.get(Query()._id == "app") or {})
+            return clone_json(self.settings.get("app") or {})
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -95,6 +200,7 @@ class TinyDBStore:
                 "id": "app",
                 "dataDir": str(self.data_dir),
                 "dbPath": str(self.db_path),
+                "database": self.database_label,
                 "downloadsDir": str(downloads_dir),
                 "uploadsDir": str(uploads_dir),
                 "pollIntervalSeconds": poll_interval,
@@ -102,7 +208,7 @@ class TinyDBStore:
                 "updatedAt": utc_now(),
             }
             updated.setdefault("createdAt", updated["updatedAt"])
-            self.settings.upsert(clone_json(updated), Query()._id == "app")
+            self.settings.upsert(updated)
             self.append_event("settings_updated", {"settings": updated})
             return clone_json(updated)
 
@@ -114,12 +220,8 @@ class TinyDBStore:
             path = self.root_dir / path
         return path.resolve()
 
-    def _upsert(self, table, doc: dict[str, Any]) -> dict[str, Any]:
-        table.upsert(clone_json(doc), Query()._id == doc["_id"])
-        return clone_json(doc)
-
-    def _list(self, table, *, newest_first: bool = True) -> list[dict[str, Any]]:
-        items = [clone_json(item) for item in table.all()]
+    def _list(self, collection, *, newest_first: bool = True) -> list[dict[str, Any]]:
+        items = collection.all()
         return sorted(items, key=lambda item: item.get("createdAt", ""), reverse=newest_first)
 
     def save_workflow(
@@ -131,7 +233,7 @@ class TinyDBStore:
     ) -> dict[str, Any]:
         workflow_id = str(workflow_id)
         now = utc_now()
-        existing = self.workflows.get(Query()._id == workflow_id)
+        existing = self.workflows.get(workflow_id)
         doc = {
             "_id": workflow_id,
             "id": workflow_id,
@@ -144,12 +246,12 @@ class TinyDBStore:
             "updatedAt": now,
         }
         with self.lock:
-            return self._upsert(self.workflows, doc)
+            self.workflows.upsert(doc)
+            return clone_json(doc)
 
     def get_workflow(self, workflow_id: str) -> dict[str, Any] | None:
         with self.lock:
-            item = self.workflows.get(Query()._id == str(workflow_id))
-            return clone_json(item) if item else None
+            return self.workflows.get(str(workflow_id))
 
     def list_workflows(self) -> list[dict[str, Any]]:
         with self.lock:
@@ -159,7 +261,6 @@ class TinyDBStore:
         now = utc_now()
         doc = {
             "_id": uuid.uuid4().hex,
-            "id": uuid.uuid4().hex,
             "event": event,
             "createdAt": now,
             **clone_json(payload),
@@ -172,8 +273,8 @@ class TinyDBStore:
     def list_events(self, job_id: str | None = None) -> list[dict[str, Any]]:
         with self.lock:
             if job_id:
-                items = self.events.search(Query().jobId == job_id)
-                return sorted([clone_json(item) for item in items], key=lambda item: item.get("createdAt", ""))
+                items = self.events.filter(lambda item: item.get("jobId") == job_id)
+                return sorted(items, key=lambda item: item.get("createdAt", ""))
             return self._list(self.events)
 
     def save_preset(self, name: str, workflow_id: str, params: list[dict[str, Any]]) -> dict[str, Any]:
@@ -191,7 +292,7 @@ class TinyDBStore:
             "updatedAt": now,
         }
         with self.lock:
-            self.presets.insert(clone_json(preset))
+            self.presets.insert(preset)
             self.append_event("preset_saved", {"presetId": preset_id, "workflowId": str(workflow_id), "preset": preset})
             return clone_json(preset)
 
@@ -201,8 +302,7 @@ class TinyDBStore:
 
     def delete_preset(self, preset_id: str) -> bool:
         with self.lock:
-            removed = self.presets.remove(Query()._id == preset_id)
-            deleted = bool(removed)
+            deleted = self.presets.remove(preset_id)
             if deleted:
                 self.append_event("preset_deleted", {"presetId": preset_id})
             return deleted
@@ -231,7 +331,7 @@ class TinyDBStore:
             "error": None,
         }
         with self.lock:
-            self.jobs.insert(clone_json(job))
+            self.jobs.insert(job)
             self.append_event("job_queued", {"jobId": job_id, "workflowId": str(workflow_id), "nodeInfoList": node_info_list})
             return clone_json(job)
 
@@ -239,15 +339,15 @@ class TinyDBStore:
         with self.lock:
             if "_id" not in job and "id" in job:
                 job = {**job, "_id": job["id"]}
-            self._upsert(self.jobs, job)
+            self.jobs.upsert(job)
 
     def update_job(self, job_id: str, **changes: Any) -> dict[str, Any]:
         with self.lock:
-            existing = self.jobs.get(Query()._id == job_id)
+            existing = self.jobs.get(job_id)
             if not existing:
                 raise KeyError(f"Job not found: {job_id}")
             updated = {**clone_json(existing), **clone_json(changes), "updatedAt": utc_now()}
-            self.jobs.upsert(updated, Query()._id == job_id)
+            self.jobs.upsert(updated)
             return clone_json(updated)
 
     def list_jobs(self) -> list[dict[str, Any]]:
@@ -266,8 +366,7 @@ class TinyDBStore:
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self.lock:
-            item = self.jobs.get(Query()._id == job_id)
-            return clone_json(item) if item else None
+            return self.jobs.get(job_id)
 
     def record_media_asset(
         self,
@@ -300,14 +399,14 @@ class TinyDBStore:
             "createdAt": now,
         }
         with self.lock:
-            self.media_assets.insert(clone_json(doc))
+            self.media_assets.insert(doc)
             return clone_json(doc)
 
     def list_media_assets(self, job_id: str | None = None) -> list[dict[str, Any]]:
         with self.lock:
             if job_id:
-                items = self.media_assets.search(Query().jobId == job_id)
-                return sorted([clone_json(item) for item in items], key=lambda item: item.get("createdAt", ""))
+                items = self.media_assets.filter(lambda item: item.get("jobId") == job_id)
+                return sorted(items, key=lambda item: item.get("createdAt", ""))
             return self._list(self.media_assets)
 
     def record_output(
@@ -321,8 +420,7 @@ class TinyDBStore:
     ) -> dict[str, Any]:
         now = utc_now()
         with self.lock:
-            Output = Query()
-            existing = self.outputs.get((Output.jobId == job_id) & (Output.url == url))
+            existing = self.outputs.first(lambda item: item.get("jobId") == job_id and item.get("url") == url)
             if existing:
                 doc = {
                     **clone_json(existing),
@@ -333,7 +431,7 @@ class TinyDBStore:
                     "bytes": bytes_count,
                     "updatedAt": now,
                 }
-                self.outputs.upsert(clone_json(doc), Query()._id == doc["_id"])
+                self.outputs.upsert(doc)
             else:
                 output_id = uuid.uuid4().hex
                 doc = {
@@ -348,8 +446,8 @@ class TinyDBStore:
                     "bytes": bytes_count,
                     "createdAt": now,
                 }
-                self.outputs.insert(clone_json(doc))
-            job = self.jobs.get(Query()._id == job_id)
+                self.outputs.insert(doc)
+            job = self.jobs.get(job_id)
             if job:
                 downloads = clone_json(job.get("downloads") or [])
                 download = {"url": url, "outputType": output_type, "path": local_path, "bytes": bytes_count}
@@ -361,10 +459,66 @@ class TinyDBStore:
     def list_outputs(self, job_id: str | None = None) -> list[dict[str, Any]]:
         with self.lock:
             if job_id:
-                items = self.outputs.search(Query().jobId == job_id)
-                return sorted([clone_json(item) for item in items], key=lambda item: item.get("createdAt", ""))
+                items = self.outputs.filter(lambda item: item.get("jobId") == job_id)
+                return sorted(items, key=lambda item: item.get("createdAt", ""))
             return self._list(self.outputs)
 
 
-def upload_target_path(store: TinyDBStore, original_name: str) -> Path:
+class InMemoryStore(StoreBase):
+    def __init__(self, root_dir: Path, **kwargs: Any) -> None:
+        self._collections: dict[str, MemoryCollection] = {}
+        super().__init__(root_dir=root_dir, **kwargs)
+
+    def _collection(self, name: str) -> MemoryCollection:
+        self._collections.setdefault(name, MemoryCollection())
+        return self._collections[name]
+
+
+class PostgresStore(StoreBase):
+    def __init__(self, root_dir: Path, database_url: str, **kwargs: Any) -> None:
+        self.database_url = str(database_url or "").strip()
+        if not self.database_url:
+            raise ValueError("DATABASE_URL is required for PostgreSQL storage.")
+        self.table_names = {name: f"runninghub_{name}" for name in COLLECTIONS}
+        self._ensure_schema()
+        super().__init__(root_dir=root_dir, **kwargs)
+
+    @property
+    def db_path(self) -> str:
+        return "postgresql://configured"
+
+    @property
+    def database_label(self) -> str:
+        return "postgresql"
+
+    def _connect(self):
+        if psycopg is None:
+            raise RuntimeError("psycopg is required for PostgreSQL storage. Install requirements.txt first.")
+        return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    def _ensure_schema(self) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                for table_name in self.table_names.values():
+                    cursor.execute(
+                        f"""
+                        CREATE TABLE IF NOT EXISTS {table_name} (
+                            _id text PRIMARY KEY,
+                            doc jsonb NOT NULL,
+                            created_at text,
+                            updated_at text
+                        )
+                        """
+                    )
+                    cursor.execute(f"CREATE INDEX IF NOT EXISTS {table_name}_created_at_idx ON {table_name} (created_at)")
+                    cursor.execute(f"CREATE INDEX IF NOT EXISTS {table_name}_updated_at_idx ON {table_name} (updated_at)")
+                cursor.execute("CREATE INDEX IF NOT EXISTS runninghub_jobs_workflow_id_idx ON runninghub_jobs ((doc->>'workflowId'))")
+                cursor.execute("CREATE INDEX IF NOT EXISTS runninghub_jobs_task_id_idx ON runninghub_jobs ((doc->>'taskId'))")
+                cursor.execute("CREATE INDEX IF NOT EXISTS runninghub_jobs_status_idx ON runninghub_jobs ((doc->>'status'))")
+
+    def _collection(self, name: str) -> PostgresCollection:
+        return PostgresCollection(self.database_url, self.table_names[name])
+
+
+def upload_target_path(store: StoreBase, original_name: str) -> Path:
     return store.uploads_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex}_{safe_name(original_name)}"

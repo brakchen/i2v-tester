@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ class AppConfig:
     downloads_dir: Path
     uploads_dir: Path
     db_path: Path
+    database_url: str
     poll_interval_seconds: int
     max_concurrent_tasks: int
 
@@ -29,7 +31,8 @@ def load_app_config(root_dir: Path, config_path: Path | None = None) -> AppConfi
     data_dir = _resolve_path(root_dir, raw.get("dataDir"), root_dir / "data")
     downloads_dir = _resolve_path(root_dir, raw.get("downloadsDir"), root_dir / "downloads")
     uploads_dir = _resolve_path(root_dir, raw.get("uploadsDir"), data_dir / "uploads")
-    db_path = _resolve_path(root_dir, raw.get("dbPath"), data_dir / "runninghub_db.json")
+    db_path = _resolve_path(root_dir, raw.get("dbPath"), data_dir / "postgresql")
+    database_url = str(os.environ.get("DATABASE_URL") or raw.get("databaseUrl") or "").strip()
     return AppConfig(
         root_dir=root_dir,
         config_path=config_path,
@@ -39,6 +42,7 @@ def load_app_config(root_dir: Path, config_path: Path | None = None) -> AppConfi
         downloads_dir=downloads_dir,
         uploads_dir=uploads_dir,
         db_path=db_path,
+        database_url=database_url,
         poll_interval_seconds=max(1, int(raw.get("pollIntervalSeconds") or DEFAULT_POLL_INTERVAL_SECONDS)),
         max_concurrent_tasks=min(MAX_CONCURRENT_TASKS, max(1, int(raw.get("maxConcurrentTasks") or MAX_CONCURRENT_TASKS))),
     )

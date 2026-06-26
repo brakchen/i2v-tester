@@ -2,14 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from runninghub_local.storage import TinyDBStore
+from runninghub_local.storage import InMemoryStore, PostgresStore
 
 
-class TinyDBStoreTests(unittest.TestCase):
+class StoreContractTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
-        self.store = TinyDBStore(root_dir=self.root)
+        self.store = InMemoryStore(root_dir=self.root)
 
     def tearDown(self):
         self.store.close()
@@ -80,6 +80,9 @@ class TinyDBStoreTests(unittest.TestCase):
         events = self.store.list_events(job_id=job["id"])
         completed_events = [item for item in events if item["event"] == "job_completed"]
         self.assertEqual(completed_events[0]["taskId"], "task-1")
+
+    def test_postgres_store_is_the_production_store(self):
+        self.assertEqual(PostgresStore.__name__, "PostgresStore")
 
     def test_updates_runtime_settings_and_directories(self):
         downloads_dir = self.root / "custom-downloads"

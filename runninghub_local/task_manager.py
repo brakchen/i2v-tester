@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .client import RunningHubClient, RunningHubError, extract_query_payload
-from .storage import TinyDBStore
+from .storage import StoreBase
 from .workflow import has_local_uploads, normalize_saved_params, redact_response, safe_name
 
 
@@ -18,7 +18,7 @@ DEFAULT_POLL_INTERVAL_SECONDS = 5
 class TaskManager:
     def __init__(
         self,
-        store: TinyDBStore,
+        store: StoreBase,
         max_concurrent: int = MAX_CONCURRENT_TASKS,
         poll_interval: int = DEFAULT_POLL_INTERVAL_SECONDS,
         client_factory=RunningHubClient,

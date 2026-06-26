@@ -4,11 +4,24 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>RunningHub ComfyUI 工作流</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
   </head>
   <body>
+    <nav class="navbar navbar-expand sticky-top app-navbar">
+      <div class="container-fluid app-navbar-inner">
+        <a class="navbar-brand" href="#workflow-section">RunningHub Runner</a>
+        <div class="navbar-nav flex-row flex-wrap gap-2">
+          <a class="nav-link" href="#workflow-section">工作流</a>
+          <a class="nav-link" href="#settings-section">配置</a>
+          <a class="nav-link" href="#params-section">节点参数</a>
+          <a class="nav-link" href="#jobs-section">任务队列</a>
+        </div>
+      </div>
+    </nav>
+
     <main class="layout">
-      <section class="toolbar">
+      <section class="toolbar" id="workflow-section">
         <div class="field">
           <label for="apiKey">API Key</label>
           <input id="apiKey" type="password" autocomplete="off" placeholder="不保存；留空则使用 RUNNINGHUB_API_KEY" />
@@ -36,7 +49,7 @@
 
       <section class="status-line" id="message">等待加载工作流参数。</section>
 
-      <section class="panel">
+      <section class="panel" id="settings-section">
         <div class="panel-title">
           <h2>配置</h2>
           <span id="configUpdatedAt"></span>
@@ -63,7 +76,7 @@
             <input id="configDataDir" readonly />
           </div>
           <div class="field">
-            <label for="configDbPath">TinyDB 文件</label>
+            <label for="configDbPath">数据库</label>
             <input id="configDbPath" readonly />
           </div>
           <div class="config-actions">
@@ -73,7 +86,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" id="params-section">
         <div class="panel-title">
           <h1>节点可填写参数</h1>
           <span id="paramCount">0 项</span>
@@ -94,7 +107,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" id="jobs-section">
         <div class="panel-title">
           <h2>任务队列</h2>
           <span>本地并发上限 3</span>
@@ -117,6 +130,6 @@
         </div>
       </section>
     </main>
-    <script src="/app.js"></script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
   </body>
 </html>

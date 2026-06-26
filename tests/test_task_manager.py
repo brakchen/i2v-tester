@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from runninghub_local.storage import TinyDBStore
+from runninghub_local.storage import InMemoryStore
 from runninghub_local.task_manager import TaskManager
 
 
@@ -42,7 +42,7 @@ class TaskManagerTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
-        self.store = TinyDBStore(root_dir=self.root)
+        self.store = InMemoryStore(root_dir=self.root)
         self.manager = TaskManager(self.store)
 
     def tearDown(self):

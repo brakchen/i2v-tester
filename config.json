@@ -4,7 +4,7 @@
   "dataDir": "data",
   "downloadsDir": "downloads",
   "uploadsDir": "data/uploads",
-  "dbPath": "data/runninghub_db.json",
+  "databaseUrl": "",
   "pollIntervalSeconds": 5,
   "maxConcurrentTasks": 3
 }
